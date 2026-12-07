@@ -61,6 +61,9 @@ __all__ = [
     "set_primary",
     "specimen_messages",
     "total_mass",
+    "method_unit",
+    "xrd_measurement",
+    "XRD_UNIT",
 ]
 
 INPUT_KINDS = ("continuous", "discrete", "categorical")
@@ -71,9 +74,21 @@ METHOD_LABELS = {
     "hioki:combined": "HIOKI S_app, whole cycle",
     "hioki:heating": "HIOKI S_app, heating only",
     "hioki:cooling": "HIOKI S_app, cooling only",
+    "xrd:d": "XRD d-spacing, declared reflection",
+    "xrd:c": "XRD c = l·d, declared (00l) reflection",
     MANUAL: "Manual entry",
 }
 assert {f"hioki:{kind}" for kind in KINDS} <= set(METHOD_LABELS)
+XRD_UNIT = "Å"
+
+
+def method_unit(method: str) -> str | None:
+    """The unit an instrument method fixes, or None when the researcher sets it."""
+    if method.startswith("hioki:"):
+        return UNIT
+    if method.startswith("xrd:"):
+        return XRD_UNIT
+    return None
 
 
 @dataclass
@@ -182,7 +197,8 @@ class Measurement:
 
     @property
     def wiring(self) -> str | None:
-        return self.record["declarations"]["wiring"] if self.record else None
+        """The declared HIOKI lead wiring; None for other sessions."""
+        return (self.record or {}).get("declarations", {}).get("wiring")
 
 
 @dataclass
@@ -464,6 +480,45 @@ def hioki_measurement(record: dict, output: OutputDefinition, label: str, role: 
     )
 
 
+def xrd_measurement(record: dict, output: OutputDefinition, label: str, role: str) -> Measurement:
+    """A session built from one fitted XRD peak's record, without recalculation.
+
+    The value is the fitted d (``xrd:d``) or c = l·d (``xrd:c``); its SEM is
+    the fit's standard error.
+
+    Raises:
+        ValueError: If the output is not an XRD output, or asks for c from a
+            reflection that is not (0 0 l).
+    """
+    if not output.method.startswith("xrd:"):
+        raise ValueError(
+            f"{output.name} is defined as {METHOD_LABELS.get(output.method, output.method)}; "
+            "an XRD fit cannot be attached to it"
+        )
+    if output.unit != XRD_UNIT:
+        raise ValueError(f"{output.name} is in {output.unit}; XRD d-spacings are in {XRD_UNIT}")
+    result = record["result"]
+    hkl = record["declarations"]["reflection"]
+    label_hkl = "(" + "".join(str(i) for i in hkl) + ")"
+    if output.method == "xrd:c":
+        if result.get("c_A") is None:
+            raise ValueError(f"c = l·d needs a (0 0 l) reflection; the fit is of {label_hkl}")
+        value, sem = result["c_A"], result["c_se_A"]
+    else:
+        value, sem = result["d_A"], result["d_se_A"]
+    return Measurement(
+        output=output.name,
+        label=label.strip() or f"XRD {label_hkl}",
+        role=role,
+        method=output.method,
+        unit=XRD_UNIT,
+        value=value,
+        sem=sem,
+        n=None,
+        record=record,
+    )
+
+
 def manual_measurement(
     output: OutputDefinition,
     value: float,
@@ -489,12 +544,14 @@ def manual_measurement(
 def attach(exp: Experiment, specimen: Specimen, measurement: Measurement) -> None:
     """Add a session to a specimen.
 
-    A recording belongs to one specimen only. Attaching a session as primary
-    makes the specimen's earlier primary for that output supplementary.
+    A recording belongs to one specimen only; one recording may give that
+    specimen several outputs, such as d-spacings of two reflections in one XRD
+    scan, but each output once. Attaching a session as primary makes the
+    specimen's earlier primary for that output supplementary.
 
     Raises:
-        ValueError: If the same recording is already attached anywhere in the
-            experiment, or the output is not defined.
+        ValueError: If the recording is attached to another specimen, or to
+            this specimen for the same output, or the output is not defined.
     """
     if exp.output(measurement.output) is None:
         raise ValueError(f"no output named {measurement.output!r}")
@@ -502,10 +559,17 @@ def attach(exp: Experiment, specimen: Specimen, measurement: Measurement) -> Non
     if sha:
         for other in exp.specimens:
             for m in other.measurements:
-                if m.source_sha256 == sha:
+                if m.source_sha256 != sha:
+                    continue
+                if other is not specimen:
                     raise ValueError(
                         f"{measurement.source_path.name} is already attached to specimen {other.id} "
                         f"({m.label}); a recording belongs to one specimen"
+                    )
+                if m.output == measurement.output:
+                    raise ValueError(
+                        f"{measurement.source_path.name} is already attached to {other.id} for "
+                        f"{m.output} ({m.label})"
                     )
     specimen.measurements.append(measurement)
     if measurement.role == "primary":
@@ -609,15 +673,18 @@ def specimen_messages(
                 warn(f"Source file of '{m.label}' not found: {m.source_path}")
             elif state == "changed":
                 warn(f"Source file of '{m.label}' changed since it was analysed: {m.source_path.name}")
-        if primary is not None and primary.record is not None:
+        if primary is not None and primary.record is not None and primary.method.startswith("hioki:"):
             record = primary.record
             for index, reason in record.get("excluded_cycles", {}).items():
                 note(f"Cycle {index} excluded: {reason}")
-            rejected = [str(c["cycle"]) for c in record["cycles"] if c["problems"]]
+            rejected = [str(c["cycle"]) for c in record.get("cycles", []) if c["problems"]]
             if rejected:
                 warn(f"Cycle(s) {', '.join(rejected)} rejected by the analyzer checks")
             if "final recorded sample" in record.get("end_of_run", ""):
                 note("Last cycle ends at the final recorded sample")
+        if primary is not None and primary.record is not None and primary.method.startswith("xrd:"):
+            for text in primary.record.get("warnings", []):
+                note(f"XRD fit: {text}")
         if primary is not None and (primary.n or 0) < 2 and primary.sem is None:
             note(f"{output.name} rests on a single value: no SEM")
 

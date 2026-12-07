@@ -37,6 +37,7 @@ from latos2.ui import style
 from latos2.ui.experiment_view import ExperimentView
 from latos2.ui.optimization_view import OptimizationView
 from latos2.ui.panels import DataExplorer, PlotWorkspace, PropertiesPanel, WorkflowBar
+from latos2.ui.xrd_view import XrdView
 from latos2.units import UnitError, quantization_step, voltage_factor_to_mv
 
 # The assignment in the ionic-liquid campaign's experimental record. Shown
@@ -85,7 +86,8 @@ class MainWindow(QMainWindow):
         about_action = QAction("About Latos V2", self)
         about_action.triggered.connect(self._about)
 
-        self.experiment_view = ExperimentView(lambda: self.analysis)
+        self.xrd_view = XrdView()
+        self.experiment_view = ExperimentView(lambda: self.analysis, lambda: self.xrd_view.current_fit())
         view = self.experiment_view
         self.new_experiment_action = QAction(
             icons.standardIcon(QStyle.StandardPixmap.SP_FileIcon), "New experiment", self
@@ -107,16 +109,19 @@ class MainWindow(QMainWindow):
         self.analyzer_mode_action = QAction("HIOKI Analyzer", self.mode_group)
         self.experiment_mode_action = QAction("Experiment", self.mode_group)
         self.optimization_mode_action = QAction("Optimization", self.mode_group)
+        self.xrd_mode_action = QAction("XRD Analyzer", self.mode_group)
         for action, mode in (
             (self.analyzer_mode_action, "analyzer"),
             (self.experiment_mode_action, "experiment"),
             (self.optimization_mode_action, "optimization"),
+            (self.xrd_mode_action, "xrd"),
         ):
             action.setCheckable(True)
             action.triggered.connect(lambda _checked=False, m=mode: self.set_mode(m))
         self.analyzer_mode_action.setToolTip("Analyse one HIOKI recording")
         self.experiment_mode_action.setToolTip("Define the experiment and collect its specimens and measurements")
         self.optimization_mode_action.setToolTip("Fit a Gaussian process to the experiment and review the next condition")
+        self.xrd_mode_action.setToolTip("Fit declared reflections in a Bruker XRD scan and derive d-spacings")
 
         file_menu = self.menuBar().addMenu("&File")
         file_menu.addAction(self.open_action)
@@ -130,6 +135,7 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.analyzer_mode_action)
         view_menu.addAction(self.experiment_mode_action)
         view_menu.addAction(self.optimization_mode_action)
+        view_menu.addAction(self.xrd_mode_action)
         self.menuBar().addMenu("&Help").addAction(about_action)
 
         def bar(name: str):
@@ -142,6 +148,7 @@ class MainWindow(QMainWindow):
         mode_bar.addAction(self.analyzer_mode_action)
         mode_bar.addAction(self.experiment_mode_action)
         mode_bar.addAction(self.optimization_mode_action)
+        mode_bar.addAction(self.xrd_mode_action)
         self.analyzer_bar = bar("Analyzer")
         self.analyzer_bar.addAction(self.open_action)
         self.analyzer_bar.addAction(self.export_action)
@@ -176,7 +183,9 @@ class MainWindow(QMainWindow):
         )
         self.pages.addWidget(self.experiment_view)
         self.pages.addWidget(self.optimization_view)
+        self.pages.addWidget(self.xrd_view)
         self.setCentralWidget(self.pages)
+        self.xrd_view.statusMessage.connect(lambda text: self.statusBar().showMessage(text, 8000))
         view.titleChanged.connect(lambda _title: self._update_title())
         view.statusMessage.connect(lambda text: self.statusBar().showMessage(text, 8000))
         self.optimization_view.changed.connect(view.mark_unsaved)
@@ -217,15 +226,17 @@ class MainWindow(QMainWindow):
 
     # -- workspaces ---------------------------------------------------------
 
-    MODES = ("analyzer", "experiment", "optimization")
+    MODES = ("analyzer", "experiment", "optimization", "xrd")
 
     def set_mode(self, mode: str) -> None:
-        """Show the HIOKI Analyzer, the Experiment or the Optimization workspace."""
+        """Show the HIOKI Analyzer, the Experiment, the Optimization or the XRD Analyzer workspace."""
         index = self.MODES.index(mode)
         self.pages.setCurrentIndex(index)
-        (self.analyzer_mode_action, self.experiment_mode_action, self.optimization_mode_action)[index].setChecked(True)
+        actions = (self.analyzer_mode_action, self.experiment_mode_action, self.optimization_mode_action,
+                   self.xrd_mode_action)
+        actions[index].setChecked(True)
         self.analyzer_bar.setVisible(index == 0)
-        self.experiment_bar.setVisible(index > 0)
+        self.experiment_bar.setVisible(index in (1, 2))
         self.coordinates.setVisible(index == 0)
         self.export_link.setVisible(index == 0)
         self.statusBar().clearMessage()
@@ -248,6 +259,8 @@ class MainWindow(QMainWindow):
             self.setWindowTitle(f"Latos V2 — Experiment: {self.experiment_view.title()}")
         elif index == 2:
             self.setWindowTitle(f"Latos V2 — Optimization: {self.experiment_view.title()}")
+        elif index == 3:
+            self.setWindowTitle("Latos V2 — XRD Analyzer")
         else:
             self.setWindowTitle("Latos V2 — HIOKI Measurement Analyzer")
 

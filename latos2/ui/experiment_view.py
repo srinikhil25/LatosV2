@@ -45,6 +45,7 @@ from latos2.project_io import SUFFIX, ProjectError, load_experiment, save_experi
 from latos2.thermovoltage import UNIT, WIRING, Analysis
 from latos2.ui import style
 from latos2.ui.panels import WARNING_TEXT, _fit_table_height, _fmt, _label, _styled
+from latos2.xrd import PeakFit
 
 FILE_FILTER = f"Latos experiment (*{SUFFIX})"
 NOT_RECORDED = "Not recorded"
@@ -52,8 +53,9 @@ _KIND_NAMES = {"continuous": "Continuous", "discrete": "Discrete", "categorical"
 _OBJECTIVE_NAMES = {"maximize": "Maximize", "minimize": "Minimize", "target": "Reach a target"}
 _SOURCE_STATE = {"ok": "file unchanged", "changed": "file CHANGED since analysis", "missing": "file NOT FOUND"}
 _CAPTION = (
-    "Each output value is the specimen's primary session: the mean over its accepted cycles "
-    "± within-specimen SEM (number of cycles). Supplementary sessions, such as reversed leads, "
+    "Each output value is the specimen's primary session: for HIOKI, the mean over its accepted cycles "
+    "± within-specimen SEM (number of cycles); for XRD, the fitted value ± the fit's standard error. "
+    "Supplementary sessions, such as reversed leads, "
     "are kept for comparison and never averaged in. Mass fractions x_i = m_i / Σ m_j are "
     "computed from the actual masses."
 )
@@ -101,6 +103,8 @@ def _value_and_sem(m: ex.Measurement) -> str:
     if m.method == ex.MANUAL:
         text = f"{m.value:.6g}"
         return text + (f" ± {m.sem:.3g}" if m.sem is not None else "")
+    if m.method.startswith("xrd:"):
+        return f"{m.value:.4f}" + (f" ± {m.sem:.4f}" if m.sem is not None else "")
     text = _fmt(m.value)
     return text + (f" ± {_fmt(m.sem, signed=False)}" if m.sem is not None else "")
 
@@ -149,30 +153,46 @@ def _unique(prefix: str, taken: list[str], joiner: str = " ") -> str:
     return f"{prefix}{joiner}{n}"
 
 
+def _hioki_info(a: Analysis) -> list[tuple[str, str]]:
+    excluded = ", ".join(f"cycle {i} ({r})" for i, r in sorted(a.excluded.items())) or "none"
+    whole = a.reductions["combined"]
+    return [
+        ("File", a.trace.source.name),
+        ("Lead polarity", f"{WIRING[a.wiring_sign]} (σ = {a.wiring_sign:+d})"),
+        ("Cycles in value", ", ".join(map(str, a.accepted))),
+        ("Excluded", excluded),
+        ("End of run", a.end_of_run),
+        ("Whole cycle", f"{_fmt(whole.mean)} ± {_fmt(whole.sem, signed=False)} {UNIT} (mean ± SEM)"),
+    ]
+
+
+def _xrd_info(fit: PeakFit) -> list[tuple[str, str]]:
+    rows = [
+        ("File", fit.scan.source.name),
+        ("Reflection", f"{fit.label}, window {fit.window[0]:g}–{fit.window[1]:g}° 2θ"),
+        ("2θ", f"{fit.center:.4f} ± {fit.center_se:.4f}° (fit SE)"),
+        ("d", f"{fit.d:.4f} ± {fit.d_se:.4f} {ex.XRD_UNIT}"),
+    ]
+    if fit.c is not None:
+        rows.append(("c = l·d", f"{fit.c:.4f} ± {fit.c_se:.4f} {ex.XRD_UNIT}"))
+    return rows
+
+
 class AttachDialog(QDialog):
     """Confirm which specimen, output and session an analysis belongs to."""
 
     NEW = "\x00new"
 
-    def __init__(self, parent: QWidget, exp: ex.Experiment, analysis: Analysis, selected_id: str | None) -> None:
+    def __init__(self, parent: QWidget, exp: ex.Experiment, title: str, info_rows: list[tuple[str, str]],
+                 method_prefix: str, default_label: str, default_new_id: str, selected_id: str | None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Attach HIOKI analysis")
+        self.setWindowTitle(title)
         self.setMinimumWidth(480)
         self.exp = exp
-        a = analysis
         layout = QVBoxLayout(self)
-        layout.addWidget(_label("Analysis in the HIOKI Analyzer", "sectionTitle"))
+        layout.addWidget(_label("What is attached", "sectionTitle"))
         info = QFormLayout()
-        excluded = ", ".join(f"cycle {i} ({r})" for i, r in sorted(a.excluded.items())) or "none"
-        whole = a.reductions["combined"]
-        for key, value in (
-            ("File", a.trace.source.name),
-            ("Lead polarity", f"{WIRING[a.wiring_sign]} (σ = {a.wiring_sign:+d})"),
-            ("Cycles in value", ", ".join(map(str, a.accepted))),
-            ("Excluded", excluded),
-            ("End of run", a.end_of_run),
-            ("Whole cycle", f"{_fmt(whole.mean)} ± {_fmt(whole.sem, signed=False)} {UNIT} (mean ± SEM)"),
-        ):
+        for key, value in info_rows:
             label = _label(value, wrap=True)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             info.addRow(key, label)
@@ -186,12 +206,12 @@ class AttachDialog(QDialog):
         self.specimen_combo.addItem("New specimen…", self.NEW)
         index = self.specimen_combo.findData(selected_id) if selected_id else -1
         self.specimen_combo.setCurrentIndex(index if index >= 0 else self.specimen_combo.count() - 1)
-        self.new_id = QLineEdit(a.trace.source.stem)
+        self.new_id = QLineEdit(default_new_id)
         self.output_combo = QComboBox()
         for o in exp.outputs:
-            if o.method.startswith("hioki:"):
+            if o.method.startswith(method_prefix):
                 self.output_combo.addItem(f"{o.name}  ({ex.METHOD_LABELS[o.method]})", o.name)
-        self.label_edit = QLineEdit(WIRING[a.wiring_sign])
+        self.label_edit = QLineEdit(default_label)
         self.role_combo = QComboBox()
         self.role_combo.addItem("Primary: the specimen's response", "primary")
         self.role_combo.addItem("Supplementary: kept for comparison only", "supplementary")
@@ -318,9 +338,11 @@ class ExperimentView(QWidget):
     titleChanged = Signal(str)
     statusMessage = Signal(str)
 
-    def __init__(self, current_analysis: Callable[[], Analysis | None]) -> None:
+    def __init__(self, current_analysis: Callable[[], Analysis | None],
+                 current_xrd: Callable[[], PeakFit | None] = lambda: None) -> None:
         super().__init__()
         self.current_analysis = current_analysis
+        self.current_xrd = current_xrd
         self.settings = QSettings("Latos", "LatosV2")
         self.experiment = ex.Experiment(mixture=ex.Mixture())
         self.path: Path | None = None
@@ -631,8 +653,7 @@ class ExperimentView(QWidget):
         name = (name or "").strip() or _unique("Output", names)
         if name in names:
             raise ValueError(f"an output named {name} already exists")
-        if method.startswith("hioki:"):
-            unit = UNIT
+        unit = ex.method_unit(method) or unit
         output = ex.OutputDefinition(name, unit, method, objective, target)
         self.experiment.outputs.append(output)
         self._structure_changed()
@@ -670,6 +691,40 @@ class ExperimentView(QWidget):
         if role is None:
             role = "supplementary" if ex.primary_measurement(exp, specimen, output_name) else "primary"
         measurement = ex.hioki_measurement(record, output, label, role)
+        ex.attach(exp, specimen, measurement)
+        if specimen not in exp.specimens:
+            exp.specimens.append(specimen)
+        self.sources[measurement.id] = "ok"
+        self.selected_id = specimen.id
+        self._changed(rebuild_form=True)
+        return measurement
+
+    def attach_xrd(self, fit: PeakFit, specimen_id: str, output_name: str, label: str = "",
+                   role: str | None = None, create: bool = False) -> ex.Measurement:
+        """Attach one fitted XRD peak to a specimen as a measurement session.
+
+        The values are copied from the fit as shown; nothing is recalculated.
+        Raises ValueError when the attachment is not allowed.
+        """
+        exp = self.experiment
+        current = file_sha256(fit.scan.source)
+        if current != fit.scan.sha256:
+            raise ValueError(f"{fit.scan.source.name} changed after it was opened; reopen it in the XRD Analyzer")
+        output = exp.output(output_name)
+        if output is None:
+            raise ValueError("choose an output measured by XRD")
+        specimen_id = (specimen_id or "").strip()
+        try:
+            specimen = exp.specimen(specimen_id)
+        except KeyError:
+            if not create:
+                raise ValueError(f"there is no specimen {specimen_id!r}") from None
+            if not specimen_id:
+                raise ValueError("the new specimen needs an ID") from None
+            specimen = ex.Specimen(id=specimen_id)
+        if role is None:
+            role = "supplementary" if ex.primary_measurement(exp, specimen, output_name) else "primary"
+        measurement = ex.xrd_measurement(fit.record(), output, label, role)
         ex.attach(exp, specimen, measurement)
         if specimen not in exp.specimens:
             exp.specimens.append(specimen)
@@ -814,7 +869,10 @@ class ExperimentView(QWidget):
             if answer != QMessageBox.StandardButton.Yes:
                 return
             self.add_output("S_app", UNIT, "hioki:combined", "maximize")
-        dialog = AttachDialog(self, self.experiment, analysis, self.selected_id)
+        dialog = AttachDialog(
+            self, self.experiment, "Attach HIOKI analysis", _hioki_info(analysis), "hioki:",
+            WIRING[analysis.wiring_sign], analysis.trace.source.stem, self.selected_id,
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         specimen_id, create, output, label, role = dialog.choice()
@@ -824,6 +882,41 @@ class ExperimentView(QWidget):
             QMessageBox.warning(self, "Cannot attach the analysis", str(exc).capitalize())
             return
         self.statusMessage.emit(f"Attached {analysis.trace.source.name} to specimen {specimen_id} as a {role} session")
+
+    def _on_attach_xrd(self) -> None:
+        fit = self.current_xrd()
+        if fit is None:
+            QMessageBox.information(
+                self,
+                "Attach XRD fit",
+                "Open a scan in the XRD Analyzer, fit a peak and select the fit in its results table. "
+                "That fit is what gets attached.",
+            )
+            return
+        if not any(o.method.startswith("xrd:") for o in self.experiment.outputs):
+            name = f"d{fit.label}"
+            answer = QMessageBox.question(
+                self,
+                "Attach XRD fit",
+                f"No output is measured by XRD yet. Add the output “{name}” ({ex.XRD_UNIT}, d-spacing)? "
+                "It can be changed on the Definition tab.",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            self.add_output(name, ex.XRD_UNIT, "xrd:d", "maximize")
+        dialog = AttachDialog(
+            self, self.experiment, "Attach XRD fit", _xrd_info(fit), "xrd:",
+            f"XRD {fit.label}", fit.scan.source.stem, self.selected_id,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        specimen_id, create, output, label, role = dialog.choice()
+        try:
+            self.attach_xrd(fit, specimen_id, output, label, role, create)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Cannot attach the fit", str(exc).capitalize())
+            return
+        self.statusMessage.emit(f"Attached the {fit.label} fit of {fit.scan.source.name} to specimen {specimen_id}")
 
     def _on_value(self) -> None:
         specimen = self._selected()
@@ -999,9 +1092,9 @@ class ExperimentView(QWidget):
         table.setRowCount(0)
         for row, o in enumerate(exp.outputs):
             table.insertRow(row)
-            hioki = o.method.startswith("hioki:")
+            fixed = ex.method_unit(o.method) is not None
             table.setItem(row, 0, _item(o.name, editable=True))
-            table.setItem(row, 1, _item(o.unit, editable=not hioki, tip="Fixed by the HIOKI analyzer" if hioki else ""))
+            table.setItem(row, 1, _item(o.unit, editable=not fixed, tip="Fixed by the measurement method" if fixed else ""))
             method = QComboBox()
             for key, text in ex.METHOD_LABELS.items():
                 method.addItem(text, key)
@@ -1133,8 +1226,7 @@ class ExperimentView(QWidget):
     def _on_output_method(self, row: int, method: str) -> None:
         o = self.experiment.outputs[row]
         o.method = method
-        if method.startswith("hioki:"):
-            o.unit = UNIT
+        o.unit = ex.method_unit(method) or o.unit
         self._definition_changed(refill=True)
 
     def _on_output_goal(self, row: int, objective: str) -> None:
@@ -1155,7 +1247,11 @@ class ExperimentView(QWidget):
         components = self.components()
         headers = ["Specimen", "Label", *(f"{c}\nmass fraction" for c in components)]
         headers += [f"{v.name}\n({v.unit})" if v.unit else v.name for v in exp.inputs]
-        headers += [f"{o.name} ({o.unit})\nmean ± SEM (n)" if o.unit else f"{o.name}\nmean ± SEM (n)" for o in exp.outputs]
+        headers += [
+            f"{o.name}{f' ({o.unit})' if o.unit else ''}\n"
+            + ("value ± fit SE" if (o.method or "").startswith("xrd:") else "mean ± SEM (n)")
+            for o in exp.outputs
+        ]
         if components:
             headers += [*(f"{c}\nmass (g)" for c in components), "Total\nmass (g)"]
         headers += ["Sessions", "Primary source", "Checks"]
@@ -1192,7 +1288,9 @@ class ExperimentView(QWidget):
                 if primary is not None:
                     tip = primary.label
                     if primary.record:
-                        tip += f"\n{primary.wiring}\n{primary.source_path.name}"
+                        if primary.wiring:
+                            tip += f"\n{primary.wiring}"
+                        tip += f"\n{primary.source_path.name}"
                         sources.append(primary.source_path.name)
                 cells.append(_item(_value_text(primary), tip=tip, numeric=True))
             if components:
@@ -1457,7 +1555,11 @@ class ExperimentView(QWidget):
         self.sessions_box = QVBoxLayout()
         self.sessions_box.setSpacing(6)
         layout.addLayout(self.sessions_box)
-        layout.addLayout(_buttons(("Attach HIOKI analysis…", self._on_attach), ("Enter value…", self._on_value)))
+        layout.addLayout(_buttons(
+            ("Attach HIOKI analysis…", self._on_attach),
+            ("Attach XRD fit…", self._on_attach_xrd),
+            ("Enter value…", self._on_value),
+        ))
         _section(layout, "Checks")
         self.messages_label = _label("", wrap=True)
         self.messages_label.setTextFormat(Qt.TextFormat.RichText)
@@ -1527,7 +1629,10 @@ class ExperimentView(QWidget):
         layout.addWidget(title)
         unit = f" {m.unit}" if m.unit else ""
         value = f"{m.output} = {_value_and_sem(m)}{unit}"
-        if m.record:
+        xrd = m.method.startswith("xrd:")
+        if xrd:
+            value += " (fit SE)"
+        elif m.record:
             value += f", {m.n} cycle{'s' if m.n != 1 else ''}"
         elif m.n:
             value += f", n = {m.n}"
@@ -1535,7 +1640,14 @@ class ExperimentView(QWidget):
         value_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(value_label)
         details = []
-        if m.record:
+        if m.record and xrd:
+            fit, hkl = m.record["fit"], m.record["declarations"]["reflection"]
+            lo, hi = m.record["declarations"]["window_2theta_deg"]
+            details.append(
+                f"({''.join(map(str, hkl))}) at 2θ {fit['center_2theta_deg']:.4f} ± {fit['center_se_deg']:.4f}°, "
+                f"window {lo:g}–{hi:g}°"
+            )
+        elif m.record:
             sign = m.record["declarations"]["wiring_sign"]
             details.append(f"{m.wiring} (σ = {sign:+d})")
             excluded = m.record.get("excluded_cycles") or {}

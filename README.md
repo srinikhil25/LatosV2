@@ -21,31 +21,26 @@ Its research goal is one usable workflow that connects:
 - **Small-data scientific reliability.** An honest account of how models and
   uncertainty estimates behave in small, noisy experimental campaigns.
 
-Latos is not specific to ionic liquids, MXenes, thermoelectrics or any fixed set
-of input variables.
+Latos is not specific to ionic liquids, thermoelectrics, one material system or any
+fixed set of input variables.
 
 **Current status:** Milestone 1 (HIOKI Measurement Analyzer) and Milestone 2
 (experiment definition and observation management) are complete. Milestone 3
 (Gaussian-process modeling and Bayesian optimization) is implemented and awaiting
 researcher review; it produces provisional recommendations. Milestone 4 (frozen predictions, prospective scoring and the
 preparation sheet) is implemented and awaiting researcher review; no prospective
-test has been measured yet. Other instrument modules are planned and not yet
-available. Latos V2 is a research prototype, not a validated general-purpose
-optimization product.
+test has been measured yet. Milestone 5.1 (XRD peak analysis) is implemented and
+awaiting researcher review. Latos V2 is a research prototype, not a validated
+general-purpose optimization product.
 
-## Applications
+## Application
 
-The initial research applications are:
-
-- **Ionic-liquid-soaked cotton:** time-resolved thermovoltage analysis and
-  composition optimization, followed by planned prospective measurement. This is
-  the first implementation and optimization demonstration.
-- **MXene materials:** planned quantitative analysis of XRD, XPS, Raman, PPMS and
-  microscopy measurements, followed by cross-technique comparisons where
-  scientifically justified.
-
-These are application datasets, not permanent restrictions on the
-experiment-definition or optimization architecture.
+The research application is **ionic-liquid-soaked cotton:** time-resolved
+thermovoltage analysis and composition optimization, followed by planned
+prospective measurement. This is the first implementation and optimization
+demonstration. It is an application dataset, not a permanent restriction on the
+experiment-definition or optimization architecture. The XRD Analyzer is not tied
+to a dataset; it reads any supported Bruker export.
 
 ## Available now
 
@@ -154,6 +149,38 @@ not saved; refitting with the same data, settings and seed reproduces it.
 - A single test is reported as one test: it neither validates nor refutes the
   model. Linked specimens enter the next fit like any other observation.
 
+### XRD Analyzer (M5.1)
+
+- **Reads** Bruker RAW4 text exports (`;RAW4` header, one scan range) read-only,
+  identified by SHA-256, with the wavelength the instrument reports
+  (`ActuallyUsedLambda`) and the goniometer radius. Other formats, several ranges,
+  a missing wavelength or a row count that disagrees with the header are refused.
+- **Window and reflection are the researcher's:** drag across the pattern or type
+  the 2θ window, and declare the reflection (h k l). Latos does not identify
+  peaks, reflections or phases.
+- **Fit:** one area-normalised pseudo-Voigt (shared FWHM, mixing η) on a straight
+  background, least squares with Poisson weights. Reported: centre 2θ, FWHM, η,
+  area and height, each with its standard error, and the reduced χ².
+- **d and c:** d = λ / (2 sin θ); c = l · d for a declared (0 0 l) reflection.
+  Uncertainties are the fit's standard errors only.
+- **Systematics, reported beside the result, never folded in:** a model-free apex
+  position for comparison with the fitted centre, the 2θ and d shift a 0.1 mm
+  sample displacement would cause, and the Kα1–Kα2 separation (Kα2 is not
+  stripped). Without an internal standard, absolute 2θ carries an unknown zero and
+  displacement offset.
+- **Warnings** for a centre at the window edge, a window narrower than 3 FWHM, a
+  weak or under-resolved peak, a reduced χ² above 10, an asymmetric peak (apex and
+  centre disagree), a resolvable Kα2 and a window at the scan start.
+- **Link:** in Experiment, **Attach XRD fit…** attaches the selected fit to a
+  specimen as a session for an output measured by *XRD d-spacing* or *XRD c = l·d*
+  (in Å), with the scan's SHA-256 and the full fit record. One scan belongs to one
+  specimen.
+- **Export:** fits table (CSV), provenance record (JSON), and the pattern and each
+  fit with residuals (PNG at 300 dpi and SVG).
+
+Not included: phase identification, Rietveld refinement, crystallite size
+(Scherrer), Kα2 stripping and instrument-zero calibration.
+
 ## Getting started
 
 On Windows, from the Latos V2 project directory with the project's virtual
@@ -175,6 +202,10 @@ environment and dependencies installed:
    specimen, and export its preparation sheet from **Predictions**. After
    measuring, add the specimen in **Experiment**, attach its recording and set
    **Tests prediction**; **Predictions** then shows the score.
+5. In **XRD Analyzer**, use **Open scan…** on a Bruker RAW4 `.txt` export, drag
+   across the peak, set the reflection and use **Fit peak**. In **Experiment**,
+   add an output measured by *XRD d-spacing* and use **Attach XRD fit…** on the
+   specimen.
 
 For dependency details, see `pyproject.toml`. Latos is not yet packaged as a
 standalone installer.
@@ -224,6 +255,14 @@ with SEM-only noise and seed 0, the provisional candidate is x_IL1 = 0.6719
 bound, and two of four leave-one-out predictions fall inside the nominal 95 %
 interval. This candidate has not been prepared or measured.
 
+**XRD verification.** The XRD Analyzer is checked against synthetic RAW4 scans
+with peaks of known position, width and area under Poisson noise: a layered phase
+with c = 18.50 Å is recovered as 18.50 Å from both its (0 0 2) and (0 0 4)
+reflections, within their fit standard errors. No measured XRD reference is
+distributed with Latos. On a real scan, a 0.1 mm sample displacement alone shifts
+d by far more than the fit standard error; this is why it is reported beside
+every result.
+
 ## Data integrity and exports
 
 - Original instrument files are opened read-only and identified by SHA-256.
@@ -240,6 +279,8 @@ interval. This candidate has not been prepared or measured.
   their content; a prediction altered outside Latos is reported and no
   preparation sheet is written from it. Preparation sheets, like experiment
   files, are never written into the folder that holds the original recordings.
+- XRD exports are refused inside the folder holding the original scan, and when
+  the scan changed since it was read.
 
 ## Development roadmap
 
@@ -249,7 +290,8 @@ interval. This candidate has not been prepared or measured.
 | M2 | Researcher-defined experiments, mixtures, specimen/measurement relationships, observation management | **Complete** |
 | M3 | Gaussian-process modeling, uncertainty display and Bayesian acquisition | **Implemented**, awaiting review |
 | M4 | Laboratory-ready next-experiment instructions, frozen predictions and prospective scoring | **Implemented**, awaiting review |
-| M5 | MXene instrument analysis and evidence-linked multitechnique comparisons | Planned |
+| M5.1 | XRD peak analysis (d-spacing, basal c) linked to experiments | **Implemented**, awaiting review |
+| M6 | Windows installer, user guide and release | Planned |
 
 Each milestone is scoped to a usable scientific deliverable. A milestone is
 described as available only after it has been implemented and tested.
