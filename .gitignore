@@ -27,4 +27,8 @@ Thumbs.db
 desktop.ini
 
 
+# Local research notes, agent instructions and handoff/planning docs
 analysis/
+docs/
+AGENTS.md
+CLAUDE.md

@@ -24,23 +24,24 @@ Its research goal is one usable workflow that connects:
 Latos is not specific to ionic liquids, thermoelectrics, one material system or any
 fixed set of input variables.
 
-**Current status:** Milestone 1 (HIOKI Measurement Analyzer) and Milestone 2
-(experiment definition and observation management) are complete. Milestone 3
-(Gaussian-process modeling and Bayesian optimization) is implemented and awaiting
-researcher review; it produces provisional recommendations. Milestone 4 (frozen predictions, prospective scoring and the
-preparation sheet) is implemented and awaiting researcher review; no prospective
-test has been measured yet. Milestone 5.1 (XRD peak analysis) is implemented and
-awaiting researcher review. Latos V2 is a research prototype, not a validated
-general-purpose optimization product.
+**Current status:** Milestones 1 to 5.1 are complete: HIOKI Measurement Analyzer
+(M1), experiment definition and observation management (M2), Gaussian-process
+modeling and Bayesian optimization (M3, producing provisional recommendations),
+frozen predictions, prospective scoring and the preparation sheet (M4; no frozen
+prediction has been tested experimentally yet), and XRD peak analysis (M5.1).
+Latos V2 is a research prototype, not a validated general-purpose optimization
+product.
 
 ## Application
 
 The research application is **ionic-liquid-soaked cotton:** time-resolved
 thermovoltage analysis and composition optimization, followed by planned
-prospective measurement. This is the first implementation and optimization
-demonstration. It is an application dataset, not a permanent restriction on the
-experiment-definition or optimization architecture. The XRD Analyzer is not tied
-to a dataset; it reads any supported Bruker export.
+prospective measurement. The prospective test of frozen prediction P1 is the
+next planned experiment. This is
+the first implementation and optimization demonstration. It is an application
+dataset, not a permanent restriction on the experiment-definition or
+optimization architecture. The XRD Analyzer is not tied to a dataset; it reads
+any supported Bruker export.
 
 ## Available now
 
@@ -288,9 +289,9 @@ every result.
 |---|---|---|
 | M1 | HIOKI measurement analysis and scientific desktop UI | **Complete** |
 | M2 | Researcher-defined experiments, mixtures, specimen/measurement relationships, observation management | **Complete** |
-| M3 | Gaussian-process modeling, uncertainty display and Bayesian acquisition | **Implemented**, awaiting review |
-| M4 | Laboratory-ready next-experiment instructions, frozen predictions and prospective scoring | **Implemented**, awaiting review |
-| M5.1 | XRD peak analysis (d-spacing, basal c) linked to experiments | **Implemented**, awaiting review |
+| M3 | Gaussian-process modeling, uncertainty display and Bayesian acquisition | **Complete** |
+| M4 | Laboratory-ready next-experiment instructions, frozen predictions and prospective scoring | **Complete** |
+| M5.1 | XRD peak analysis (d-spacing, basal c) linked to experiments | **Complete** |
 | M6 | Windows installer, user guide and release | Planned |
 
 Each milestone is scoped to a usable scientific deliverable. A milestone is

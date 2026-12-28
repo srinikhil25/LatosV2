@@ -332,3 +332,81 @@ def _synthetic(marks: list[float], end_s: float, s_true_mv: float = 2.0) -> Logg
         timestamps=tuple("" for _ in time), time_s=time, channels=channels, has_event_column=True,
         events=events, sample_interval_s=0.2,
     )
+
+
+def test_cycle_exclusion_requires_non_blank_reason():
+    trace = _synthetic([10.0, 70.0, 130.0, 190.0, 240.0], end_s=250.0)
+    with pytest.raises(ValueError, match="cycle 1"):
+        analyze(trace, SYNTHETIC_ROLES, +1, excluded={1: ""})
+    with pytest.raises(ValueError, match="cycle 2"):
+        analyze(trace, SYNTHETIC_ROLES, +1, excluded={2: "   \t\n "})
+    analysed = analyze(trace, SYNTHETIC_ROLES, +1, excluded={1: "  Initial test cycle  "})
+    assert analysed.excluded == {1: "Initial test cycle"}
+    assert analysed.accepted == (2,)
+
+
+def test_gui_cycle_exclusion_requires_non_blank_reason(tmp_path):
+    import openpyxl
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+
+    from latos2.ui.main_window import EXCLUDE_REASON_GUIDANCE, MainWindow
+
+    marks = {2: 1, 16: 2, 30: 3, 44: 4, 58: 5}
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Sheet1"
+    ws.append(["Trigger Time 11/19/2026 09:00:00s"])
+    ws.append(["Time", "CH1-A-1[°C]", "CH1-A-3[°C]", "CH1-A-10[V]", "Event"])
+    dt = 0.0
+    for step in range(61):
+        if 2 < step <= 16 or 30 < step <= 44:
+            dt += 0.5
+        elif 16 < step <= 30 or 44 < step <= 58:
+            dt -= 0.5
+        slope_v = 0.002 if step < 30 else 0.0024
+        volts = round(slope_v * dt / 5e-6) * 5e-6
+        stamp = f"11/19/2026 09:{step // 60:02d}:{step % 60:02d}.0s"
+        ws.append([stamp, 25.0, 25.0 + dt, volts, marks.get(step, 0)])
+    xlsx = tmp_path / "synthetic_cycles.xlsx"
+    wb.save(xlsx)
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    window.show()
+    app.processEvents()
+
+    assert window.open_file(xlsx)
+    window.set_wiring(+1)
+    window._set_view(1, None)
+    assert window.analysis is not None and window.analysis.accepted == (1, 2)
+
+    with pytest.raises(ValueError, match="cycle 1"):
+        window.exclude_cycle(1, "")
+    with pytest.raises(ValueError, match="cycle 1"):
+        window.exclude_cycle(1, "   ")
+    assert window.excluded == {} and window.analysis.accepted == (1, 2)
+
+    window.properties.exclude_reason.setText("   ")
+    window.properties.exclude_check.setChecked(True)
+    assert not window.properties.exclude_check.isChecked()
+    assert window.excluded == {} and window.analysis.accepted == (1, 2)
+    assert window.status_label.text() == EXCLUDE_REASON_GUIDANCE
+    assert window.focusWidget() is window.properties.exclude_reason
+
+    window.properties.exclude_reason.setText("  Initial test cycle  ")
+    window.properties.exclude_check.setChecked(True)
+    assert window.properties.exclude_check.isChecked()
+    assert window.analysis.excluded == {1: "Initial test cycle"} and window.analysis.accepted == (2,)
+
+    window.properties.exclude_reason.setText("   ")
+    window.properties.exclude_reason.editingFinished.emit()
+    assert window.analysis.excluded == {1: "Initial test cycle"} and window.analysis.accepted == (2,)
+    assert window.properties.exclude_reason.text() == "Initial test cycle"
+    assert window.status_label.text() == EXCLUDE_REASON_GUIDANCE
+
+    window.properties.exclude_check.setChecked(False)
+    assert window.excluded == {} and window.analysis.accepted == (1, 2)
+    window.close()
+    app.processEvents()

@@ -483,8 +483,8 @@ def analyze(
             lab record). Never applied automatically.
 
     Raises:
-        ValueError: If a channel is assigned twice, `wiring_sign` is not ±1 or
-            an excluded cycle does not exist.
+        ValueError: If a channel is assigned twice, `wiring_sign` is not ±1, an
+            excluded cycle does not exist, or an exclusion reason is blank.
         KeyError: If an assigned channel was not recorded.
         UnitError: If a channel's unit is not accepted.
         CycleBoundaryError: If the event marks do not describe whole cycles.
@@ -504,10 +504,13 @@ def analyze(
         )
     factor = voltage_factor_to_mv(voltage.unit)
     windows, end_of_run = trace_windows(trace)
-    reasons = {int(k): (str(v).strip() or "Excluded by researcher") for k, v in (excluded or {}).items()}
+    reasons = {int(k): ("" if v is None else str(v).strip()) for k, v in (excluded or {}).items()}
     missing = sorted(set(reasons) - {w.index for w in windows})
     if missing:
         raise ValueError(f"cycle {missing[0]} cannot be excluded: the recording has {len(windows)} cycles")
+    blank = sorted(index for index, reason in reasons.items() if not reason)
+    if blank:
+        raise ValueError(f"give a reason for excluding cycle {blank[0]}")
 
     recorded_mv = voltage.values * factor
     cycles = tuple(

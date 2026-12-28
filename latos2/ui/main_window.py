@@ -45,6 +45,7 @@ from latos2.units import UnitError, quantization_step, voltage_factor_to_mv
 RECORDED_ROLES = ChannelRoles(hot="CH1-A-3", cold="CH1-A-1", voltage="CH1-A-10")
 
 _FIGURE_NAMES = ("timeseries", "voltage_vs_dT", "coefficients")
+EXCLUDE_REASON_GUIDANCE = "Enter a reason before excluding a cycle."
 
 
 def _inside(child: Path, parent: Path) -> bool:
@@ -324,8 +325,11 @@ class MainWindow(QMainWindow):
         return None
 
     def exclude_cycle(self, cycle: int, reason: str) -> None:
-        """Leave one cycle out of the specimen value, with the reason recorded."""
-        self.excluded[cycle] = reason.strip() or "Excluded by researcher"
+        """Leave one cycle out of the specimen value, with a non-blank reason recorded."""
+        cleaned = ("" if reason is None else str(reason)).strip()
+        if not cleaned:
+            raise ValueError(f"give a reason for excluding cycle {cycle}")
+        self.excluded[cycle] = cleaned
         self._reanalyze()
 
     def include_cycle(self, cycle: int) -> None:
@@ -333,17 +337,37 @@ class MainWindow(QMainWindow):
         self.excluded.pop(cycle, None)
         self._reanalyze()
 
+    def _require_exclusion_reason(self) -> None:
+        self.properties.exclude_reason.setFocus()
+        self._show_status(EXCLUDE_REASON_GUIDANCE, style.CAUTION)
+        self.statusBar().showMessage(EXCLUDE_REASON_GUIDANCE, 5000)
+
     def _on_exclude_toggled(self, checked: bool) -> None:
         if self.view_cycle is None:
             return
         if checked:
-            self.exclude_cycle(self.view_cycle, self.properties.exclude_reason.text())
+            reason = self.properties.exclude_reason.text().strip()
+            if not reason:
+                self.properties.exclude_check.blockSignals(True)
+                self.properties.exclude_check.setChecked(False)
+                self.properties.exclude_check.blockSignals(False)
+                self._require_exclusion_reason()
+                return
+            self.exclude_cycle(self.view_cycle, reason)
         else:
             self.include_cycle(self.view_cycle)
 
     def _on_reason_edited(self) -> None:
-        if self.view_cycle in self.excluded:
-            self.exclude_cycle(self.view_cycle, self.properties.exclude_reason.text())
+        if self.view_cycle not in self.excluded:
+            return
+        reason = self.properties.exclude_reason.text().strip()
+        if not reason:
+            self.properties.exclude_reason.blockSignals(True)
+            self.properties.exclude_reason.setText(self.excluded[self.view_cycle])
+            self.properties.exclude_reason.blockSignals(False)
+            self._require_exclusion_reason()
+            return
+        self.exclude_cycle(self.view_cycle, reason)
 
     def export(self, out_dir: Path | None = None) -> list[Path]:
         """Export the current analysis into a new folder under `out_dir`."""
@@ -500,6 +524,11 @@ class MainWindow(QMainWindow):
         self.explorer.mark_cycles(states)
         self.properties.show_results(analysis)
         self.properties.show_selection(analysis, self.view_cycle, self.view_segment)
+        self._show_analysis_status(analysis)
+        self.export_action.setEnabled(analysis.reductions is not None)
+        self._invalidate()
+
+    def _show_analysis_status(self, analysis: Analysis) -> None:
         if analysis.reductions is None:
             self._show_status("No cycle passed the checks:\n• " + "\n• ".join(analysis.problems), style.ERROR)
         elif analysis.problems:
@@ -515,14 +544,14 @@ class MainWindow(QMainWindow):
             )
         else:
             self._show_status(f"{len(analysis.cycles)} cycles analysed; all passed the checks.", style.OK)
-        self.export_action.setEnabled(analysis.reductions is not None)
-        self._invalidate()
 
     def _set_view(self, cycle: int | None, segment: str | None) -> None:
         self.view_cycle, self.view_segment = cycle, segment
         self.workspace.set_view(cycle)
         self.explorer.select(cycle, segment)
         self.properties.show_selection(self.analysis, cycle, segment)
+        if self.analysis is not None and self.status_label.text() == EXCLUDE_REASON_GUIDANCE:
+            self._show_analysis_status(self.analysis)
         self._invalidate()
 
     def _invalidate(self) -> None:
