@@ -177,12 +177,14 @@ def withdraw(exp: ex.Experiment, prediction_id: str, reason: str, now: datetime 
     """Withdraw a prediction no specimen tests. It is kept, with the reason.
 
     Raises:
-        ValueError: If it does not exist, is already withdrawn, has no reason
-            given, or a specimen tests it.
+        ValueError: If it does not exist, was altered outside Latos, is already
+            withdrawn, has no reason given, or a specimen tests it.
     """
     p = exp.prediction(prediction_id)
     if p is None:
         raise ValueError(f"there is no prediction {prediction_id}")
+    if not intact(p):
+        raise ValueError(f"{p.id} was altered outside Latos; it cannot be withdrawn")
     if p.withdrawn_at:
         raise ValueError(f"{p.id} is already withdrawn")
     if not reason.strip():
@@ -198,8 +200,9 @@ def link(exp: ex.Experiment, specimen: ex.Specimen, prediction_id: str | None) -
     """Record that `specimen` was prepared to test a prediction; None removes the link.
 
     Raises:
-        ValueError: If the prediction does not exist or was withdrawn, or the
-            specimen was in the data the prediction was made from.
+        ValueError: If the prediction does not exist, was altered outside Latos
+            or was withdrawn, or the specimen was in the data the prediction
+            was made from.
     """
     if prediction_id is None:
         specimen.prediction = None
@@ -207,6 +210,8 @@ def link(exp: ex.Experiment, specimen: ex.Specimen, prediction_id: str | None) -
     p = exp.prediction(prediction_id)
     if p is None:
         raise ValueError(f"there is no prediction {prediction_id}")
+    if not intact(p):
+        raise ValueError(f"{p.id} was altered outside Latos; it cannot be tested")
     if p.withdrawn_at:
         raise ValueError(f"{p.id} was withdrawn; it cannot be tested")
     fitted = {o["specimen"] for o in p.record.get("observations", []) if o.get("used")}
@@ -334,11 +339,18 @@ def score(exp: ex.Experiment, p: ex.Prediction, specimen: ex.Specimen) -> Test:
     output = exp.output(p.output)
     m = ex.primary_measurement(exp, specimen, p.output) if output is not None else None
     when = timing(p, m)
+    frozen_method = (p.record.get("output") or {}).get("method")
     problem = ""
-    if output is None:
+    if not intact(p):
+        problem = f"{p.id} was altered outside Latos; it cannot be scored."
+    elif output is None:
         problem = f"The output {p.output} is no longer defined."
     elif m is None or m.value is None:
         problem = f"No primary measurement of {p.output} yet."
+    elif frozen_method and m.method != frozen_method:
+        measured_label = ex.METHOD_LABELS.get(m.method, m.method)
+        frozen_label = ex.METHOD_LABELS.get(frozen_method, frozen_method)
+        problem = f"Measured by {measured_label}; the prediction was frozen for {frozen_label}."
     elif m.unit != p.unit:
         problem = f"Measured in {m.unit}; the prediction is in {p.unit}."
     if problem:
@@ -387,18 +399,25 @@ def status(exp: ex.Experiment, p: ex.Prediction) -> str:
 
 def summary(all_tests: list[Test]) -> str:
     """What the measured tests show, and no more."""
-    scored = [t for t in all_tests if t.scored]
+    altered = sum(not intact(t.prediction) for t in all_tests)
+    scored = [t for t in all_tests if t.scored and intact(t.prediction)]
     n = len(scored)
     if n == 0:
-        return "No prospective test has been measured yet."
-    inside = sum(bool(t.inside) for t in scored)
-    after = sum(t.timing.state == "after" for t in scored)
-    text = (
-        f"{n} prospective test{'s' if n != 1 else ''} measured: {inside} of {n} inside the frozen 95 % interval; "
-        f"{after} of {n} confirmed by the recording's time stamp as recorded after the freeze."
-    )
-    if n == 1:
-        text += " One test neither validates nor refutes the model."
-    elif n < 10:
-        text += f" With {n} tests, the count inside the interval cannot establish its calibration."
+        text = "No prospective test has been measured yet."
+    else:
+        inside = sum(bool(t.inside) for t in scored)
+        after = sum(t.timing.state == "after" for t in scored)
+        text = (
+            f"{n} prospective test{'s' if n != 1 else ''} measured: {inside} of {n} inside the frozen 95 % interval; "
+            f"{after} of {n} confirmed by the recording's time stamp as recorded after the freeze."
+        )
+        if n == 1:
+            text += " One test neither validates nor refutes the model."
+        elif n < 10:
+            text += f" With {n} tests, the count inside the interval cannot establish its calibration."
+    if altered:
+        text += (
+            f" {altered} linked test{'s' if altered != 1 else ''} excluded because the prediction was "
+            "altered outside Latos."
+        )
     return text

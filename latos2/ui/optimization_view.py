@@ -60,7 +60,7 @@ from latos2.optimization import (
     recommend,
 )
 from latos2.prep_sheet import write_preparation_sheet
-from latos2.project_io import ProjectError
+from latos2.project_io import ProjectError, check_not_recordings_folder
 from latos2.ui import style
 from latos2.ui.experiment_view import _item, _muted, _number, _plain, _section
 from latos2.ui.panels import PlotPage, _fit_table_height, _label, _styled
@@ -1337,6 +1337,14 @@ class OptimizationView(QWidget):
         except ValueError as exc:
             QMessageBox.warning(self, "Not withdrawn", str(exc)[:1].upper() + str(exc)[1:] + ".")
 
+    def save_figure(self, plot: PlotPage, path: Path) -> Path:
+        """Save `plot` as PNG or SVG, never into a folder of original recordings."""
+        check_not_recordings_folder(self.experiment(), path, "the figure")
+        svg = path.suffix.lower() == ".svg"
+        plot.figure.savefig(path, dpi=300, metadata={"Date": None} if svg else None)
+        self.statusMessage.emit(f"Saved {path}")
+        return path
+
     def _save_figure(self, plot: PlotPage) -> None:
         if self.result is None:
             return
@@ -1350,6 +1358,7 @@ class OptimizationView(QWidget):
         path = Path(chosen)
         if path.suffix.lower() not in (".png", ".svg"):
             path = path.with_suffix(".svg" if "SVG" in chosen_filter else ".png")
-        svg = path.suffix.lower() == ".svg"
-        plot.figure.savefig(path, dpi=300, metadata={"Date": None} if svg else None)
-        self.statusMessage.emit(f"Saved {path}")
+        try:
+            self.save_figure(plot, path)
+        except (ProjectError, OSError) as exc:
+            QMessageBox.warning(self, "Cannot save the figure", str(exc)[:1].upper() + str(exc)[1:] + ".")

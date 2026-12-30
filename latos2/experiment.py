@@ -47,6 +47,7 @@ __all__ = [
     "attach",
     "check_sources",
     "fractions",
+    "frozen_references",
     "hioki_measurement",
     "input_problem",
     "manual_measurement",
@@ -706,8 +707,9 @@ def specimen_messages(
 # -- definition edits that keep specimens consistent --------------------------
 
 
-def _frozen_reference(exp: Experiment, kind: str, name: str) -> None:
-    """Refuse to rename something a frozen prediction refers to by name."""
+def frozen_references(exp: Experiment, kind: str, name: str) -> list[str]:
+    """IDs of frozen predictions that refer to a component, input or output by name."""
+    ids: list[str] = []
     for p in exp.predictions:
         names = {
             "component": set(p.fractions or {}),
@@ -715,9 +717,17 @@ def _frozen_reference(exp: Experiment, kind: str, name: str) -> None:
             "output": {p.output},
         }[kind]
         if name in names:
-            raise ValueError(
-                f"frozen prediction {p.id} refers to the {kind} {name!r} by this name; it cannot be renamed"
-            )
+            ids.append(p.id)
+    return ids
+
+
+def _frozen_reference(exp: Experiment, kind: str, name: str) -> None:
+    """Refuse to rename something a frozen prediction refers to by name."""
+    ids = frozen_references(exp, kind, name)
+    if ids:
+        raise ValueError(
+            f"frozen prediction {ids[0]} refers to the {kind} {name!r} by this name; it cannot be renamed"
+        )
 
 
 def rename_component(exp: Experiment, old: str, new: str) -> None:

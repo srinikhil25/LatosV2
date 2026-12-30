@@ -123,6 +123,7 @@ class MainWindow(QMainWindow):
         self.experiment_mode_action.setToolTip("Define the experiment and collect its specimens and measurements")
         self.optimization_mode_action.setToolTip("Fit a Gaussian process to the experiment and review the next condition")
         self.xrd_mode_action.setToolTip("Fit declared reflections in a Bruker XRD scan and derive d-spacings")
+        self.xrd_mode_action.setVisible(False)
 
         file_menu = self.menuBar().addMenu("&File")
         file_menu.addAction(self.open_action)
@@ -230,7 +231,12 @@ class MainWindow(QMainWindow):
     MODES = ("analyzer", "experiment", "optimization", "xrd")
 
     def set_mode(self, mode: str) -> None:
-        """Show the HIOKI Analyzer, the Experiment, the Optimization or the XRD Analyzer workspace."""
+        """Show the HIOKI Analyzer, the Experiment or the Optimization workspace.
+
+        XRD Analyzer is kept in the codebase for later reuse but blocked in the UI.
+        """
+        if mode == "xrd":
+            raise ValueError("XRD Analyzer is currently hidden and disabled in the UI")
         index = self.MODES.index(mode)
         self.pages.setCurrentIndex(index)
         actions = (self.analyzer_mode_action, self.experiment_mode_action, self.optimization_mode_action,

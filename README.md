@@ -28,7 +28,8 @@ fixed set of input variables.
 (M1), experiment definition and observation management (M2), Gaussian-process
 modeling and Bayesian optimization (M3, producing provisional recommendations),
 frozen predictions, prospective scoring and the preparation sheet (M4; no frozen
-prediction has been tested experimentally yet), and XRD peak analysis (M5.1).
+prediction has been tested experimentally yet), and XRD peak analysis (M5.1;
+currently hidden in the desktop UI while kept in the codebase for later reuse).
 Latos V2 is a research prototype, not a validated general-purpose optimization
 product.
 
@@ -291,7 +292,7 @@ every result.
 | M2 | Researcher-defined experiments, mixtures, specimen/measurement relationships, observation management | **Complete** |
 | M3 | Gaussian-process modeling, uncertainty display and Bayesian acquisition | **Complete** |
 | M4 | Laboratory-ready next-experiment instructions, frozen predictions and prospective scoring | **Complete** |
-| M5.1 | XRD peak analysis (d-spacing, basal c) linked to experiments | **Complete** |
+| M5.1 | XRD peak analysis (d-spacing, basal c) linked to experiments | **Complete** (hidden in UI) |
 | M6 | Windows installer, user guide and release | Planned |
 
 Each milestone is scoped to a usable scientific deliverable. A milestone is

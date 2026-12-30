@@ -235,3 +235,126 @@ def test_predictions_workspace_gui(tmp_path):
     assert load_experiment(path).specimens[-1].prediction == "P1"
     window.close()
     app.processEvents()
+
+
+def test_altered_prediction_guards_and_summary():
+    exp = _mixture_experiment()
+    p = _frozen(exp)
+    x_a = round(p.fractions["A"], 3)
+    specimen = ex.Specimen("N1", masses_g={"A": x_a, "B": round(1.0 - x_a, 10)})
+    exp.specimens.append(specimen)
+    preds.link(exp, specimen, "P1")
+    ex.attach(exp, specimen, ex.manual_measurement(exp.outputs[0], p.predicted_mean, "", "primary", sem=0.04, n=3))
+
+    # Tamper with the frozen prediction outside Latos.
+    p.predicted_mean += 0.5
+    assert not preds.intact(p)
+
+    with pytest.raises(ValueError, match="altered outside Latos"):
+        preds.withdraw(exp, "P1", "tampered")
+    other = ex.Specimen("N2", masses_g={"A": x_a, "B": round(1.0 - x_a, 10)})
+    exp.specimens.append(other)
+    with pytest.raises(ValueError, match="altered outside Latos"):
+        preds.link(exp, other, "P1")
+
+    (t,) = preds.tests(exp)
+    assert not t.scored and "altered outside Latos" in t.problem
+    text = preds.summary([t])
+    assert text.startswith("No prospective test has been measured yet.")
+    assert "1 linked test excluded because the prediction was altered outside Latos." in text
+
+
+def test_scoring_checks_frozen_method():
+    exp = ex.Experiment(
+        name="Method check",
+        mixture=ex.Mixture(["A", "B"]),
+        outputs=[ex.OutputDefinition("S_app", UNIT, method="hioki:combined")],
+    )
+    for i, xa in enumerate((0.1, 0.3, 0.5, 0.7, 0.9)):
+        s = ex.Specimen(f"S{i}", masses_g={"A": xa, "B": round(1.0 - xa, 10)})
+        exp.specimens.append(s)
+        m = ex.Measurement("S_app", "Forward", "primary", "hioki:combined", UNIT, 10.0 - 20.0 * (xa - 0.62) ** 2,
+                           sem=0.05, n=3)
+        ex.attach(exp, s, m)
+    settings = ex.OptimizationSettings(output="S_app", fraction_bounds={"A": [0.0, 1.0], "B": [0.0, 1.0]})
+    p = preds.freeze(exp, recommend(build_problem(exp, settings)), now=FROZEN)
+
+    # Change output.method after freezing (same unit) and attach a measurement with the new method.
+    exp.outputs[0].method = "hioki:heating"
+    x_a = round(p.fractions["A"], 3)
+    test_specimen = ex.Specimen("N1", masses_g={"A": x_a, "B": round(1.0 - x_a, 10)})
+    exp.specimens.append(test_specimen)
+    preds.link(exp, test_specimen, "P1")
+    ex.attach(exp, test_specimen, ex.Measurement("S_app", "Forward", "primary", "hioki:heating", UNIT,
+                                                 p.predicted_mean, sem=0.05, n=3))
+
+    (t,) = preds.tests(exp)
+    assert not t.scored
+    assert "heating only" in t.problem and "whole cycle" in t.problem
+
+
+def test_removal_confirmation_and_figure_recordings_guard(tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from latos2.ui.main_window import MainWindow
+
+    exp = _mixture_experiment()
+    recordings = tmp_path / "recordings"
+    recordings.mkdir()
+    exp.specimens[0].measurements.append(ex.Measurement(
+        "P", "Recording", "supplementary", "hioki:combined", UNIT, 1.0,
+        record={
+            "source": {"path": str(recordings / "run.xlsx"), "sha256_at_read": "0" * 64},
+            "declarations": {"wiring_sign": 1},
+        },
+    ))
+    path = save_experiment(exp, tmp_path / "mix")
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.settings = window.experiment_view.settings = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
+    window._replace_experiment(lambda: window.experiment_view.open_experiment(path))
+    window.set_mode("optimization")
+    view, exp_view = window.optimization_view, window.experiment_view
+    assert view.fit()
+    p = view.freeze("Guard check")
+
+    # D4: OptimizationView.save_figure refuses the recordings folder and allows another folder.
+    with pytest.raises(ProjectError, match="original recordings"):
+        view.save_figure(view.surrogate_plot, recordings / "surrogate.png")
+    assert not (recordings / "surrogate.png").exists()
+    out_dir = tmp_path / "figures"
+    out_dir.mkdir()
+    saved = view.save_figure(view.surrogate_plot, out_dir / "surrogate.png")
+    assert saved.exists() and saved.stat().st_size > 0
+
+    # D1: ExperimentView asks for confirmation mentioning P1 when removing a referenced definition.
+    window.set_mode("experiment")
+    specimen = exp_view.add_specimen("N1")
+    specimen.masses_g = {"A": round(p.fractions["A"], 3), "B": round(1.0 - round(p.fractions["A"], 3), 10)}
+    exp_view.link_prediction("N1", "P1")
+    prompts: list[str] = []
+
+    def decline(_parent, _title, text, *_args):
+        prompts.append(text)
+        return QMessageBox.StandardButton.No
+
+    monkeypatch.setattr(QMessageBox, "question", decline)
+    exp_view.outputs_table.selectRow(0)
+    exp_view._on_remove_output()
+    assert exp_view.experiment.output("P") is not None
+    assert prompts and "P1" in prompts[-1]
+
+    def accept(_parent, _title, text, *_args):
+        prompts.append(text)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", accept)
+    exp_view.outputs_table.selectRow(0)
+    exp_view._on_remove_output()
+    assert exp_view.experiment.output("P") is None
+    (t,) = preds.tests(exp_view.experiment)
+    assert not t.scored and "no longer defined" in t.problem
+
+    window.close()
+    app.processEvents()

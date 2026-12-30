@@ -955,12 +955,33 @@ class ExperimentView(QWidget):
         if answer == QMessageBox.StandardButton.Yes:
             self.remove_session(measurement_id)
 
-    def _confirm_definition_removal(self, what: str, used: int) -> bool:
-        if not used:
+    def _confirm_definition_removal(
+        self, what: str, used: int, frozen: list[str] | None = None, *, is_output: bool = False
+    ) -> bool:
+        frozen = frozen or []
+        if not used and not frozen:
             return True
-        answer = QMessageBox.question(
-            self, "Remove", f"{used} specimen(s) have values for {what}. Remove it and those values?"
-        )
+        parts: list[str] = []
+        if used:
+            if is_output:
+                parts.append(
+                    f"{used} specimen(s) have measurement sessions for {what}. "
+                    "Removing it removes those sessions; the recordings themselves are not touched."
+                )
+            else:
+                parts.append(f"{used} specimen(s) have values for {what}; removing it removes those values.")
+        if frozen:
+            ids = ", ".join(frozen)
+            parts.append(
+                f"Frozen prediction(s) {ids} refer to {what}. "
+                + (
+                    "Linked tests will report it as no longer defined and cannot be scored."
+                    if is_output
+                    else "Removing it will affect how linked tests report deviations from the frozen condition."
+                )
+            )
+        title = "Remove output" if is_output else "Remove"
+        answer = QMessageBox.question(self, title, " ".join(parts) + f" Remove {what} anyway?")
         return answer == QMessageBox.StandardButton.Yes
 
     def _on_remove_component(self) -> None:
@@ -969,7 +990,8 @@ class ExperimentView(QWidget):
             return
         name = self.components()[row]
         used = sum(name in s.masses_g or s.pure_component == name for s in self.experiment.specimens)
-        if self._confirm_definition_removal(name, used):
+        frozen = ex.frozen_references(self.experiment, "component", name)
+        if self._confirm_definition_removal(name, used, frozen):
             ex.remove_component(self.experiment, name)
             self._structure_changed()
 
@@ -979,7 +1001,8 @@ class ExperimentView(QWidget):
             return
         name = self.experiment.inputs[row].name
         used = sum(name in s.inputs for s in self.experiment.specimens)
-        if self._confirm_definition_removal(name, used):
+        frozen = ex.frozen_references(self.experiment, "input", name)
+        if self._confirm_definition_removal(name, used, frozen):
             ex.remove_input(self.experiment, name)
             self._structure_changed()
 
@@ -989,15 +1012,9 @@ class ExperimentView(QWidget):
             return
         name = self.experiment.outputs[row].name
         used = sum(any(m.output == name for m in s.measurements) for s in self.experiment.specimens)
-        if used:
-            answer = QMessageBox.question(
-                self,
-                "Remove output",
-                f"{used} specimen(s) have measurement sessions for {name}. Remove the output and "
-                "those sessions? The recordings themselves are not touched.",
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
+        frozen = ex.frozen_references(self.experiment, "output", name)
+        if not self._confirm_definition_removal(name, used, frozen, is_output=True):
+            return
         ex.remove_output(self.experiment, name)
         self._structure_changed()
 
@@ -1097,6 +1114,8 @@ class ExperimentView(QWidget):
             table.setItem(row, 1, _item(o.unit, editable=not fixed, tip="Fixed by the measurement method" if fixed else ""))
             method = QComboBox()
             for key, text in ex.METHOD_LABELS.items():
+                if key.startswith("xrd:") and key != o.method:
+                    continue
                 method.addItem(text, key)
             method.setCurrentIndex(method.findData(o.method))
             method.currentIndexChanged.connect(lambda _i, r=row, c=method: self._on_output_method(r, c.currentData()))
@@ -1557,7 +1576,6 @@ class ExperimentView(QWidget):
         layout.addLayout(self.sessions_box)
         layout.addLayout(_buttons(
             ("Attach HIOKI analysis…", self._on_attach),
-            ("Attach XRD fit…", self._on_attach_xrd),
             ("Enter value…", self._on_value),
         ))
         _section(layout, "Checks")

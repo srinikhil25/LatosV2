@@ -192,6 +192,7 @@ def test_xrd_sessions_in_an_experiment(tmp_path):
     assert set(ex.check_sources(reopened).values()) == {"changed"}
 
 
+@pytest.mark.skip(reason="XRD Analyzer is hidden and blocked in MainWindow (D1 alternative, 2026-12-30)")
 def test_xrd_workspace_gui(tmp_path):
     from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication
@@ -230,6 +231,43 @@ def test_xrd_workspace_gui(tmp_path):
     assert ev.experiment.specimen("S1").measurements == [m] and m.role == "primary"
     row = " ".join(ev.table.item(0, c).text() for c in range(ev.table.columnCount()))
     assert f"{m.value:.4f}" in row and "fit SE" in ev.table.horizontalHeaderItem(2).text()
+    ev.dirty = False
+    window.close()
+    app.processEvents()
+
+
+def test_xrd_hidden_and_blocked_in_ui(tmp_path):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication, QComboBox, QPushButton
+
+    from latos2.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    settings = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
+    window.settings = window.experiment_view.settings = window.xrd_view.settings = settings
+
+    # D1 alternative: XRD mode action is hidden and set_mode("xrd") is blocked.
+    assert not window.xrd_mode_action.isVisible()
+    assert window.analyzer_mode_action.isVisible()
+    assert window.experiment_mode_action.isVisible()
+    assert window.optimization_mode_action.isVisible()
+    with pytest.raises(ValueError, match="disabled in the UI"):
+        window.set_mode("xrd")
+
+    # D2 recommended: no visible Attach XRD button and no xrd: choices in Output Method dropdown.
+    window.set_mode("experiment")
+    ev = window.experiment_view
+    ev.add_specimen("S1")
+    ev.add_output("S_app", "mV/K", "hioki:combined")
+    xrd_buttons = [b for b in ev.findChildren(QPushButton) if "XRD" in b.text()]
+    assert not xrd_buttons
+    method_combo = ev.outputs_table.cellWidget(0, 2)
+    assert isinstance(method_combo, QComboBox)
+    methods = [method_combo.itemData(i) for i in range(method_combo.count())]
+    assert not any((m or "").startswith("xrd:") for m in methods)
+    assert "hioki:combined" in methods and ex.MANUAL in methods
+
     ev.dirty = False
     window.close()
     app.processEvents()
